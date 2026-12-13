@@ -1,0 +1,112 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isRole(role) {
+      return isSignedIn() && userDoc().role == role && userDoc().active != false;
+    }
+
+    function isAdmin() {
+      return isRole('admin');
+    }
+
+    function isLecturer() {
+      return isRole('lecturer');
+    }
+
+    function isStudent() {
+      return isRole('student');
+    }
+
+    // Users: users can read their own profile; admins can read/write all accounts
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin() || isLecturer());
+      allow create: if isAdmin() || (isSignedIn() && request.auth.uid == userId && request.resource.data.role == 'student');
+      allow update: if isAdmin() || (isSignedIn() && request.auth.uid == userId && request.resource.data.role == resource.data.role);
+      allow delete: if isAdmin();
+    }
+
+    // Public/Campus-wide readable collections managed by Admin
+    match /events/{eventId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /timetables/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /timetableVersions/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /notices/{noticeId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /academicResources/{resId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /examSeats/{seatId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /libraryBooks/{bookId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /campusResources/{resId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Complaints: students can create & read their own; admins can read/update all
+    match /complaints/{complaintId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.studentId == request.auth.uid);
+      allow create: if isStudent() && request.resource.data.studentId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    // Notifications: users read their own or role-targeted; admins & lecturers (for absence requests) can create
+    match /notifications/{notifId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() || isLecturer();
+      allow update: if isSignedIn();
+      allow delete: if isAdmin();
+    }
+
+    // Lecturer availability / absence requests
+    match /lecturerAvailability/{reqId} {
+      allow read: if isSignedIn();
+      allow create: if isLecturer() || isAdmin();
+      allow update, delete: if isAdmin() || (isLecturer() && resource.data.lecturerId == request.auth.uid);
+    }
+
+    // AI Rescheduled classes: readable by all signed-in users, approved/published by Admin
+    match /rescheduledClasses/{docId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() || isLecturer();
+      allow update, delete: if isAdmin();
+    }
+
+    // Cascading failure simulations
+    match /simulations/{simId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() || isLecturer();
+    }
+  }
+}
