@@ -13,6 +13,7 @@ import {
   resetLocalDemoDatabase,
 } from '../services/dataService';
 import { runCascadingSimulation } from '../services/simulationEngine';
+import { evaluateEmergencyScenario, getEmergencyNode } from '../services/emergencyEngine';
 import { INITIAL_SEED } from '../data/seedData';
 
 const AppContext = createContext(null);
@@ -53,6 +54,18 @@ export function AppProvider({ children }) {
     appliedReallocations: [],
   });
   const [simTimetableBackups, setSimTimetableBackups] = useState({});
+  const [emergencySim, setEmergencySim] = useState({
+    active: false,
+    scenarioType: 'Fire',
+    originId: 'CR-103',
+    evacuationStartId: 'CR-103',
+    severity: 'High',
+    description: '',
+    propagationHops: 2,
+    manualBlockedIds: [],
+    selectedRouteIndex: 0,
+  });
+  const [emergencyPickMode, setEmergencyPickMode] = useState(false);
 
   // Apply dark/light theme class
   useEffect(() => {
@@ -293,6 +306,93 @@ export function AppProvider({ children }) {
     labFailureSim,
   ]);
 
+  // Live Emergency Response & Evacuation Simulation state synced with 3D Digital Twin
+  const emergencyState = useMemo(() => {
+    if (!emergencySim.active) return null;
+    return evaluateEmergencyScenario({
+      scenarioType: emergencySim.scenarioType,
+      originId: emergencySim.originId,
+      severity: emergencySim.severity,
+      description: emergencySim.description,
+      propagationHops: emergencySim.propagationHops,
+      manualBlockedIds: emergencySim.manualBlockedIds,
+      evacuationStartId: emergencySim.evacuationStartId,
+    });
+  }, [emergencySim]);
+
+  const triggerEmergency = (config = {}) => {
+    const nextOrigin = config.originId || emergencySim.originId || 'CR-103';
+    const nextType = 'Fire';
+    const nextSeverity = config.severity || emergencySim.severity || 'High';
+    setEmergencySim((prev) => ({
+      ...prev,
+      ...config,
+      active: true,
+      scenarioType: nextType,
+      originId: nextOrigin,
+      evacuationStartId: config.evacuationStartId || nextOrigin,
+      severity: nextSeverity,
+      selectedRouteIndex: 0,
+    }));
+    setEmergencyPickMode(false);
+    const node = getEmergencyNode(nextOrigin);
+    addToast(
+      `${nextType} Emergency simulation active at ${node?.shortLabel || nextOrigin} (${nextSeverity}).`,
+      'info'
+    );
+  };
+
+  const updateEmergencyConfig = (patch) => {
+    setEmergencySim((prev) => ({
+      ...prev,
+      ...patch,
+      selectedRouteIndex:
+        typeof patch.selectedRouteIndex === 'number' ? patch.selectedRouteIndex : 0,
+    }));
+  };
+
+  const toggleBlockedPathNode = (nodeId) => {
+    if (!nodeId) return;
+    setEmergencySim((prev) => {
+      const exists = prev.manualBlockedIds.includes(nodeId);
+      const nextBlocked = exists
+        ? prev.manualBlockedIds.filter((id) => id !== nodeId)
+        : [...prev.manualBlockedIds, nodeId];
+      return {
+        ...prev,
+        active: true,
+        manualBlockedIds: nextBlocked,
+        selectedRouteIndex: 0,
+      };
+    });
+  };
+
+  const clearEmergency = () => {
+    setEmergencyPickMode(false);
+    setEmergencySim((prev) => ({
+      ...prev,
+      active: false,
+      manualBlockedIds: [],
+      selectedRouteIndex: 0,
+    }));
+    addToast('Emergency simulation cleared. 3D Digital Twin returned to normal status.', 'info');
+  };
+
+  const broadcastEmergencyAlert = async () => {
+    if (!emergencyState) return;
+    const primary = emergencyState.primaryRoute;
+    const routeSummary = primary
+      ? `Primary evacuation route: ${primary.nodeIds.join(' -> ')} (${primary.totalMeters}m, ~${primary.estimatedSeconds}s) to ${primary.assemblyPoint.label}.`
+      : 'WARNING: All exit routes are currently blocked — hold in place and clear blocked corridors.';
+    await publishNotification({
+      title: `SIMULATED ${emergencyState.scenarioType.toUpperCase()} DRILL: ${emergencyState.originNode.shortLabel}`,
+      message: `${emergencyState.description} ${routeSummary} [Simulation Drill Only]`,
+      targetRole: 'all',
+      type: 'emergency',
+    });
+    addToast('Simulated emergency evacuation drill notice broadcast to all Campus Crew users!');
+  };
+
   const triggerFacultyAbsence = (facultyIds) => {
     const selected = Array.from(new Set(facultyIds)).slice(0, 2);
     if (selected.length === 0) {
@@ -453,6 +553,13 @@ export function AppProvider({ children }) {
       recovered: false,
       appliedReallocations: [],
     });
+    setEmergencyPickMode(false);
+    setEmergencySim((prev) => ({
+      ...prev,
+      active: false,
+      manualBlockedIds: [],
+      selectedRouteIndex: 0,
+    }));
     addToast('All simulations reset and campus timetable/3D twin restored.', 'info');
   };
 
@@ -476,6 +583,13 @@ export function AppProvider({ children }) {
       recovered: false,
       appliedReallocations: [],
     });
+    setEmergencyPickMode(false);
+    setEmergencySim((prev) => ({
+      ...prev,
+      active: false,
+      manualBlockedIds: [],
+      selectedRouteIndex: 0,
+    }));
     addToast('Demo database reset to UBDT initial state.', 'info');
   };
 
@@ -514,6 +628,15 @@ export function AppProvider({ children }) {
     executeLabRecovery,
     restoreAllSimulations,
     simulationState,
+    emergencySim,
+    emergencyState,
+    emergencyPickMode,
+    setEmergencyPickMode,
+    triggerEmergency,
+    updateEmergencyConfig,
+    toggleBlockedPathNode,
+    clearEmergency,
+    broadcastEmergencyAlert,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

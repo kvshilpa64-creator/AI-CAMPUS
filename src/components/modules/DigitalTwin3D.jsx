@@ -18,6 +18,11 @@ import {
   BookOpen,
   CheckCircle2,
   XCircle,
+  Siren,
+  Route,
+  Crosshair,
+  Search,
+  GraduationCap,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -44,7 +49,7 @@ const VIEW_PRESETS = [
   { id: 'side', label: 'Side' },
 ];
 
-export default function DigitalTwin3D() {
+export default function DigitalTwin3D({ embeddedMode = false }) {
   const {
     db,
     auditoriumCapacity,
@@ -56,6 +61,13 @@ export default function DigitalTwin3D() {
     executeFacultyRecovery,
     executeLabRecovery,
     simulationState,
+    emergencySim,
+    emergencyState,
+    emergencyPickMode,
+    setEmergencyPickMode,
+    triggerEmergency,
+    updateEmergencyConfig,
+    clearEmergency,
     addToast,
   } = useApp();
 
@@ -70,8 +82,45 @@ export default function DigitalTwin3D() {
   const [showData, setShowData] = useState(true);
   const [showPulses, setShowPulses] = useState(true);
   const [hoverInfo, setHoverInfo] = useState(null);
+  const [subjectSearch, setSubjectSearch] = useState('');
   const [aiPlan, setAiPlan] = useState(null);
   const [loadingAi, setLoadingAi] = useState(false);
+
+  const searchMatches = useMemo(() => {
+    const q = subjectSearch.trim().toLowerCase();
+    if (!q) return [];
+    return TWIN_ROOMS.filter((room) => {
+      const layer = getLayerMeta(room.layerId);
+      const haystack = [
+        room.code,
+        room.name,
+        room.category,
+        room.department,
+        room.semester,
+        room.faculty,
+        layer.planeNumber,
+        layer.title,
+        ...(room.subjects || []),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [subjectSearch]);
+
+  const activeFloorMeta = useMemo(
+    () => (selectedLayerId === 'all' ? null : getLayerMeta(selectedLayerId)),
+    [selectedLayerId]
+  );
+
+  const activeFloorRooms = useMemo(
+    () =>
+      selectedLayerId === 'all'
+        ? TWIN_ROOMS
+        : TWIN_ROOMS.filter((r) => r.layerId === selectedLayerId),
+    [selectedLayerId]
+  );
 
   // Build room status map directly from Campus Crew's live simulationState & complaints
   const roomStatusMap = useMemo(() => {
@@ -95,6 +144,12 @@ export default function DigitalTwin3D() {
 
   const roomStatusRef = useRef(roomStatusMap);
   roomStatusRef.current = roomStatusMap;
+
+  const emergencyPickRef = useRef(emergencyPickMode);
+  emergencyPickRef.current = emergencyPickMode;
+
+  const emergencyActiveRef = useRef(Boolean(emergencyState));
+  emergencyActiveRef.current = Boolean(emergencyState);
 
   // Initialize Source 1 Three.js Architectural Scene once on mount
   useEffect(() => {
@@ -120,13 +175,19 @@ export default function DigitalTwin3D() {
         if (layer?.id) {
           setSelectedLayerId(layer.id);
         }
+        if (emergencyPickRef.current) {
+          triggerEmergency({ originId: room.id, evacuationStartId: room.id });
+        } else if (emergencyActiveRef.current) {
+          updateEmergencyConfig({ evacuationStartId: room.id });
+        }
       },
     });
 
     sceneRef.current = twin;
     twin.setRoomStatusMap(roomStatusRef.current);
     twin.setAuditoriumCapacity(auditoriumCapacity);
-    twin.selectRoom('CR-101');
+    twin.setEmergencyOverlay(emergencyState, emergencySim.selectedRouteIndex);
+    twin.selectRoom(emergencyState?.originNode?.id || 'CR-101');
 
     return () => {
       twin.dispose();
@@ -147,6 +208,13 @@ export default function DigitalTwin3D() {
       sceneRef.current.setAuditoriumCapacity(auditoriumCapacity);
     }
   }, [auditoriumCapacity]);
+
+  // Keep 3D scene synchronized with Emergency Response overlay & selected evacuation route
+  useEffect(() => {
+    if (sceneRef.current) {
+      sceneRef.current.setEmergencyOverlay(emergencyState, emergencySim.selectedRouteIndex);
+    }
+  }, [emergencyState, emergencySim.selectedRouteIndex]);
 
   // Clear stale AI recovery plan when simulation faults change
   useEffect(() => {
@@ -393,10 +461,145 @@ export default function DigitalTwin3D() {
             </button>
           </div>
         </div>
+
+        {/* Subject Search & Floor Information Panel */}
+        <div className="pt-2.5 border-t border-slate-200/70 dark:border-slate-800/80 grid md:grid-cols-12 gap-3 items-start">
+          {/* Subject & Room Search */}
+          <div className="md:col-span-5 relative">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={subjectSearch}
+                onChange={(e) => setSubjectSearch(e.target.value)}
+                placeholder="Search CSE subject, room, or faculty (e.g. Python, Cloud)..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-xs focus:outline-none focus:border-amber-500/60"
+              />
+            </div>
+            {subjectSearch.trim() && (
+              <div className="mt-1.5 max-h-44 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg p-1.5 space-y-1">
+                {searchMatches.length === 0 ? (
+                  <div className="text-[11px] text-slate-500 px-2 py-1.5">
+                    No matching 3D room or CSE subject found.
+                  </div>
+                ) : (
+                  searchMatches.map((rm) => {
+                    const lyr = getLayerMeta(rm.layerId);
+                    return (
+                      <button
+                        key={rm.id}
+                        onClick={() => {
+                          handleSelectRoomFromList(rm.id);
+                          setSubjectSearch('');
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-amber-500/10 transition-colors text-[11px]"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-semibold">
+                          <span className="truncate">
+                            {rm.code} • {rm.name}
+                          </span>
+                          <span className="text-[10px] font-mono text-amber-500 shrink-0">
+                            {lyr.planeNumber}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                          {(rm.subjects || []).join(' • ')} {rm.faculty ? `— ${rm.faculty}` : ''}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Floor Information Panel */}
+          <div className="md:col-span-7 px-3 py-2 rounded-xl bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800/80 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-slate-800 dark:text-slate-100">
+                {activeFloorMeta
+                  ? `${activeFloorMeta.planeNumber}: ${activeFloorMeta.title}`
+                  : 'All Campus Levels (LEVEL 00 – LEVEL 03)'}
+              </div>
+              <span className="text-[10px] font-mono text-amber-500">
+                {activeFloorRooms.length} Zone(s)
+              </span>
+            </div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+              {activeFloorMeta
+                ? activeFloorMeta.subtitle
+                : 'L0: Programming Fundamentals • L1: Core CS • L2: Advanced Computing • L3: Research & Emerging Tech'}
+            </div>
+            {activeFloorMeta && (
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {activeFloorRooms.map((rm) => (
+                  <button
+                    key={rm.id}
+                    onClick={() => handleSelectRoomFromList(rm.id)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-mono border transition-all ${
+                      selectedRoomId === rm.id
+                        ? 'bg-amber-500/20 text-amber-400 border-amber-500/50'
+                        : 'bg-white/70 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-amber-500/40'
+                    }`}
+                  >
+                    {rm.code}: {(rm.subjects || [])[0]}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
+      {/* Active Emergency Overlay Strip */}
+      {emergencyState && (
+        <div className="rounded-2xl p-3.5 border bg-rose-500/10 border-rose-500/40 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs">
+            <Siren className="h-4 w-4 text-rose-400 shrink-0 animate-pulse" />
+            <div>
+              <div className="font-semibold text-rose-300">
+                Emergency Simulation Active: {emergencyState.scenarioType} ({emergencyState.severity}) • Origin:{' '}
+                {emergencyState.originNode.shortLabel}
+              </div>
+              <div className="text-[11px] text-slate-300 mt-0.5">
+                {emergencyState.allRoutesBlocked
+                  ? 'All exits to assembly points are currently blocked — clear a corridor/stairwell/exit to restore an evacuation path.'
+                  : `Evacuation path from ${emergencyState.evacuationStartNode?.shortLabel} → ${
+                      (emergencyState.routes[emergencySim.selectedRouteIndex] || emergencyState.primaryRoute)?.assemblyPoint
+                        .label
+                    } (${
+                      (emergencyState.routes[emergencySim.selectedRouteIndex] || emergencyState.primaryRoute)?.totalMeters
+                    }m, ~${
+                      (emergencyState.routes[emergencySim.selectedRouteIndex] || emergencyState.primaryRoute)
+                        ?.estimatedSeconds
+                    }s)`}
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setEmergencyPickMode((p) => !p)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border transition-all ${
+                emergencyPickMode
+                  ? 'bg-amber-500 text-slate-950 border-amber-400'
+                  : 'bg-slate-900/70 text-slate-200 border-slate-700 hover:border-amber-400'
+              }`}
+            >
+              <Crosshair className="h-3.5 w-3.5" />{' '}
+              {emergencyPickMode ? 'Click Any 3D Room...' : 'Pick Origin in 3D'}
+            </button>
+            <button
+              onClick={clearEmergency}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+            >
+              Clear Emergency
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Active Failure / Recovery Highlight Strip */}
-      {impactedRoomsList.length > 0 && (
+      {!emergencyState && impactedRoomsList.length > 0 && (
         <div
           className={`rounded-2xl p-3.5 border flex flex-wrap items-center justify-between gap-2 ${
             simulationState.summary.activeFailuresCount > 0
@@ -515,19 +718,38 @@ export default function DigitalTwin3D() {
           {/* Bottom Viewport Legend */}
           <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
             <div className="px-3 py-1.5 rounded-xl bg-[#14151c]/90 backdrop-blur border border-slate-800 text-[10px] sm:text-[11px] text-slate-300">
-              Drag to orbit • Pinch/Scroll to zoom • Tap any room or floor
+              {emergencyPickMode
+                ? 'Click any room in 3D to set Emergency Origin'
+                : 'Drag to orbit • Pinch/Scroll to zoom • Tap any room or floor'}
             </div>
-            <div className="flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#14151c]/90 backdrop-blur border border-slate-800 text-[10px] sm:text-[11px] text-slate-300">
-              <span className="flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" /> Operational / Recovered
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-orange-400" /> Affected
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-rose-500" /> Failed
-              </span>
-            </div>
+            {emergencyState ? (
+              <div className="flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#14151c]/90 backdrop-blur border border-slate-800 text-[10px] sm:text-[11px] text-slate-300">
+                <span className="flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-rose-500" /> Emergency
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-orange-400" /> Potentially Affected
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-emerald-400" /> Safe / Evac Route
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-slate-400" /> Blocked
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#14151c]/90 backdrop-blur border border-slate-800 text-[10px] sm:text-[11px] text-slate-300">
+                <span className="flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-emerald-400" /> Operational / Recovered
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-orange-400" /> Affected
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-rose-500" /> Failed
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -540,13 +762,20 @@ export default function DigitalTwin3D() {
                 <div className="flex items-center gap-2 text-amber-400 text-xs font-mono uppercase font-semibold">
                   <Building2 className="h-4 w-4" /> {selectedRoom.code} • {selectedLayer.planeNumber}
                 </div>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
-                    STATUS_BADGE[linkedData.simStatus] || STATUS_BADGE.Operational
-                  }`}
-                >
-                  {linkedData.simStatus}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {selectedRoom.category && (
+                    <span className="px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
+                      {selectedRoom.category}
+                    </span>
+                  )}
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                      STATUS_BADGE[linkedData.simStatus] || STATUS_BADGE.Operational
+                    }`}
+                  >
+                    {linkedData.simStatus}
+                  </span>
+                </div>
               </div>
 
               <div>
@@ -554,7 +783,7 @@ export default function DigitalTwin3D() {
                   {selectedRoom.name}
                 </h4>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  {selectedRoom.department} • {selectedRoom.capacity}
+                  {selectedRoom.department} • {selectedLayer.planeNumber} ({selectedLayer.title})
                 </p>
               </div>
 
@@ -562,19 +791,32 @@ export default function DigitalTwin3D() {
                 {selectedRoom.description}
               </p>
 
-              {/* CS & Engineering Subjects Hosted in this 3D Room */}
-              {(selectedRoom.subjects?.length > 0 || linkedData.scheduledClasses.length > 0) && (
+              {/* Academic Metadata: Category, Semester, Faculty, Floor */}
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div className="p-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/70">
+                  <div className="text-slate-500 flex items-center gap-1">
+                    <GraduationCap className="h-3 w-3" /> Semester
+                  </div>
+                  <div className="font-semibold mt-0.5">{selectedRoom.semester || 'All Semesters'}</div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/70">
+                  <div className="text-slate-500 flex items-center gap-1">
+                    <Users className="h-3 w-3" /> Faculty
+                  </div>
+                  <div className="font-semibold truncate mt-0.5" title={selectedRoom.faculty}>
+                    {selectedRoom.faculty || 'CSE Faculty Roster'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Updated CSE Subjects Mapped to this 3D Room */}
+              {selectedRoom.subjects?.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
-                    <BookOpen className="h-3.5 w-3.5 text-brand-500" /> Subjects in this Zone
+                    <BookOpen className="h-3.5 w-3.5 text-brand-500" /> Subjects Mapped to this Zone
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {Array.from(
-                      new Set([
-                        ...(selectedRoom.subjects || []),
-                        ...linkedData.scheduledClasses.map((c) => c.subject),
-                      ])
-                    ).map((subj) => (
+                    {Array.from(new Set(selectedRoom.subjects)).map((subj) => (
                       <span
                         key={subj}
                         className="px-2 py-0.5 rounded-md bg-brand-500/15 border border-brand-500/30 text-[10px] font-semibold text-brand-500 dark:text-brand-300"
@@ -599,6 +841,41 @@ export default function DigitalTwin3D() {
                   <div className="font-mono font-semibold mt-0.5">
                     {selectedRoom.standardLoadKW} kW • {selectedRoom.criticality}
                   </div>
+                </div>
+              </div>
+
+              {/* Emergency Actions directly from 3D Room Inspector */}
+              <div className="p-3 rounded-xl bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-semibold">
+                  <span className="flex items-center gap-1.5 text-rose-400">
+                    <Siren className="h-3.5 w-3.5" /> Emergency Drill Controls
+                  </span>
+                  {emergencyState && (
+                    <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-900 text-slate-200">
+                      Zone: {emergencyState.nodeStates[selectedRoom.id] || 'SAFE'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    onClick={() =>
+                      triggerEmergency({
+                        originId: selectedRoom.id,
+                        evacuationStartId: selectedRoom.id,
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg text-[10px] font-semibold bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1"
+                  >
+                    <Siren className="h-3 w-3" /> Set Emergency Origin
+                  </button>
+                  {emergencyState && (
+                    <button
+                      onClick={() => updateEmergencyConfig({ evacuationStartId: selectedRoom.id })}
+                      className="px-2.5 py-1.5 rounded-lg text-[10px] font-semibold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1"
+                    >
+                      <Route className="h-3 w-3" /> Route from Here
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -794,64 +1071,68 @@ export default function DigitalTwin3D() {
           )}
 
           {/* Auditorium Seating Configurator (Live-synced to SEM-204 in 3D) */}
-          <div className="glass-card rounded-2xl p-4 sm:p-5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-sm flex items-center gap-2">
-                <Users className="h-4 w-4 text-amber-500" /> Auditorium Seating (SEM-204)
-              </h3>
-              <span className="font-mono font-bold text-sm text-amber-500">
-                {auditoriumCapacity} Seats
-              </span>
+          {!embeddedMode && (
+            <div className="glass-card rounded-2xl p-4 sm:p-5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display font-bold text-sm flex items-center gap-2">
+                  <Users className="h-4 w-4 text-amber-500" /> Auditorium Seating (SEM-204)
+                </h3>
+                <span className="font-mono font-bold text-sm text-amber-500">
+                  {auditoriumCapacity} Seats
+                </span>
+              </div>
+              <input
+                type="range"
+                min={200}
+                max={1200}
+                step={50}
+                value={auditoriumCapacity}
+                onChange={(e) => setAuditoriumCapacity(Number(e.target.value))}
+                className="w-full accent-amber-500"
+              />
+              <div className="flex justify-between text-[11px] text-slate-500">
+                <span>200 (Seminar)</span>
+                <span>650 (Standard)</span>
+                <span>1200 (Convocation)</span>
+              </div>
             </div>
-            <input
-              type="range"
-              min={200}
-              max={1200}
-              step={50}
-              value={auditoriumCapacity}
-              onChange={(e) => setAuditoriumCapacity(Number(e.target.value))}
-              className="w-full accent-amber-500"
-            />
-            <div className="flex justify-between text-[11px] text-slate-500">
-              <span>200 (Seminar)</span>
-              <span>650 (Standard)</span>
-              <span>1200 (Convocation)</span>
-            </div>
-          </div>
+          )}
 
           {/* Campus Crew Recovery Plan (Powered by existing simulationEngine) */}
-          <div className="glass-card rounded-2xl p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h4 className="font-display font-bold text-sm flex items-center gap-2">
-                <ShieldAlert className="h-4 w-4 text-brand-500" /> Recovery Recommendations
-              </h4>
-              <button
-                onClick={handleFetchRecoveryPlan}
-                disabled={loadingAi}
-                className="btn-primary text-[11px] py-1.5 px-2.5"
-              >
-                <Sparkles className="h-3.5 w-3.5" /> {loadingAi ? 'Analyzing...' : 'AI Plan'}
-              </button>
-            </div>
-            <div className="space-y-2 max-h-52 overflow-y-auto">
-              {activeRecommendations.map((rec, idx) => (
-                <div
-                  key={idx}
-                  className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-1"
+          {!embeddedMode && (
+            <div className="glass-card rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-display font-bold text-sm flex items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 text-brand-500" /> Recovery Recommendations
+                </h4>
+                <button
+                  onClick={handleFetchRecoveryPlan}
+                  disabled={loadingAi}
+                  className="btn-primary text-[11px] py-1.5 px-2.5"
                 >
-                  <div className="flex items-center justify-between text-[10px]">
-                    <span className="px-2 py-0.5 rounded bg-brand-500/15 text-brand-500 font-mono font-bold">
-                      {rec.priority} • {rec.target}
-                    </span>
-                    <span className="text-slate-500">Est. {rec.estimatedRecoveryMins} min</span>
+                  <Sparkles className="h-3.5 w-3.5" /> {loadingAi ? 'Analyzing...' : 'AI Plan'}
+                </button>
+              </div>
+              <div className="space-y-2 max-h-52 overflow-y-auto">
+                {activeRecommendations.map((rec, idx) => (
+                  <div
+                    key={idx}
+                    className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-1"
+                  >
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="px-2 py-0.5 rounded bg-brand-500/15 text-brand-500 font-mono font-bold">
+                        {rec.priority} • {rec.target}
+                      </span>
+                      <span className="text-slate-500">Est. {rec.estimatedRecoveryMins} min</span>
+                    </div>
+                    <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                      {rec.action}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
-                    {rec.action}
-                  </p>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

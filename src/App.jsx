@@ -18,6 +18,7 @@ import {
 } from './components/modules/LecturerToolsModule';
 import DigitalTwin3D from './components/modules/DigitalTwin3D';
 import SimulationModule from './components/modules/SimulationModule';
+import EmergencyModule from './components/modules/EmergencyModule';
 
 export default function App() {
   const { user, loading, login } = useApp();
@@ -91,6 +92,8 @@ export default function App() {
         return <DigitalTwin3D />;
       case 'simulation':
         return <SimulationModule />;
+      case 'emergency':
+        return <EmergencyModule />;
       default:
         return <OverviewModule onNavigate={setActiveTab} />;
     }

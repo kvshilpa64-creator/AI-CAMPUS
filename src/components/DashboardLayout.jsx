@@ -21,6 +21,7 @@ import {
   CalendarClock,
   Building2,
   CheckCheck,
+  Siren,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
@@ -37,6 +38,7 @@ const ROLE_NAV = {
     { id: 'accounts', label: 'Accounts & Notices', icon: Users },
     { id: 'digital-twin', label: '3D Digital Twin', icon: Layers },
     { id: 'simulation', label: 'Cascading Simulation', icon: Zap },
+    { id: 'emergency', label: 'Emergency Response', icon: Siren },
   ],
   lecturer: [
     { id: 'overview', label: 'Lecturer Dashboard', icon: LayoutDashboard },
@@ -47,6 +49,7 @@ const ROLE_NAV = {
     { id: 'events', label: 'Campus Events', icon: Sparkles },
     { id: 'digital-twin', label: '3D Digital Twin', icon: Layers },
     { id: 'simulation', label: 'Cascading Simulation', icon: Zap },
+    { id: 'emergency', label: 'Emergency Response', icon: Siren },
   ],
   student: [
     { id: 'overview', label: 'Student Dashboard', icon: LayoutDashboard },
@@ -58,6 +61,7 @@ const ROLE_NAV = {
     { id: 'complaints', label: 'Submit Complaints', icon: MessageSquareWarning },
     { id: 'digital-twin', label: '3D Digital Twin', icon: Layers },
     { id: 'simulation', label: 'Campus Status Sim', icon: Zap },
+    { id: 'emergency', label: 'Emergency Response', icon: Siren },
   ],
 };
 

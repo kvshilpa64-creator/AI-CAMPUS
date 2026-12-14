@@ -10,6 +10,7 @@ import {
   ArrowRight,
   Megaphone,
   Calendar,
+  Siren,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 
@@ -147,6 +148,12 @@ export default function OverviewModule({ onNavigate }) {
           </button>
           <button onClick={() => onNavigate('simulation')} className="btn-secondary text-xs">
             <Zap className="h-4 w-4" /> Failure Simulator
+          </button>
+          <button
+            onClick={() => onNavigate('emergency')}
+            className="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-2 transition-all shadow-sm"
+          >
+            <Siren className="h-4 w-4" /> Emergency Response
           </button>
         </div>
       </div>

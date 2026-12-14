@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TWIN_LAYERS, TWIN_ROOMS, TWIN_CONDUITS } from '../data/campusTwinArchitecture';
+import { CAMPUS_GRAPH_NODES, CAMPUS_GRAPH_EDGES } from './emergencyEngine';
 
 /**
  * Source 1 3D Architectural Campus Twin Renderer
@@ -21,6 +22,8 @@ export class CampusTwinScene {
     this.showPulses = true;
     this.auditoriumCapacity = 650;
     this.roomStatusMap = {};
+    this.emergencyOverlay = null;
+    this.selectedRouteIndex = 0;
     this.draftPin = null;
 
     this.scene = new THREE.Scene();
@@ -65,7 +68,10 @@ export class CampusTwinScene {
     this.pulseGroup = new THREE.Group();
     this.beaconsGroup = new THREE.Group();
     this.draftPinGroup = new THREE.Group();
+    this.emergencyGroup = new THREE.Group();
+    this.evacPulseGroup = new THREE.Group();
     this.pulseEntries = [];
+    this.evacPulseEntries = [];
     this.beaconEntries = [];
 
     // Charcoal & Gold Lighting Rig
@@ -84,10 +90,13 @@ export class CampusTwinScene {
     this.scene.add(this.pulseGroup);
     this.scene.add(this.beaconsGroup);
     this.scene.add(this.draftPinGroup);
+    this.scene.add(this.emergencyGroup);
+    this.scene.add(this.evacPulseGroup);
 
     this._rebuildBuilding();
     this._rebuildConduits();
     this._rebuildBeacons();
+    this._rebuildEmergencyOverlay();
     this._setupEvents();
     this._handleResize();
 
@@ -286,20 +295,47 @@ export class CampusTwinScene {
       floorGroup.position.set(0, yElevation, 0);
 
       const layerRooms = TWIN_ROOMS.filter((r) => r.layerId === layer.id);
-      const floorHasFault = layerRooms.some((r) => {
-        const st = this.roomStatusMap[r.id]?.simStatus;
-        return st === 'Offline' || st === 'Degraded';
-      });
+      const emgStates = this.emergencyOverlay?.nodeStates || null;
+      const floorHasOrigin =
+        emgStates && layerRooms.some((r) => emgStates[r.id] === 'ORIGIN');
+      const floorHasAffected =
+        emgStates &&
+        layerRooms.some((r) => emgStates[r.id] === 'AFFECTED' || emgStates[r.id] === 'BLOCKED');
+
+      const floorHasFault =
+        floorHasOrigin ||
+        (!emgStates &&
+          layerRooms.some((r) => {
+            const st = this.roomStatusMap[r.id]?.simStatus;
+            return st === 'Offline' || st === 'Degraded';
+          }));
       const floorRecovered =
+        !emgStates &&
         !floorHasFault &&
         layerRooms.some((r) => this.roomStatusMap[r.id]?.simStatus === 'Recovered');
 
       const slab = this._cadBox([34, 0.25, 19], {
         position: [0, 0.125, 0],
-        color: floorHasFault ? 0x261216 : floorRecovered ? 0x0b261d : 0x14151a,
+        color: floorHasFault
+          ? 0x261216
+          : floorHasAffected
+          ? 0x29180d
+          : floorRecovered
+          ? 0x0b261d
+          : emgStates
+          ? 0x0b241c
+          : 0x14151a,
         fillOpacity: isDimmedFloor ? 0.08 : 0.45,
-        lineColor: floorHasFault ? 0xef4444 : floorRecovered ? 0x10b981 : 0x9d8eb5,
-        lineOpacity: isDimmedFloor ? 0.15 : floorHasFault || floorRecovered ? 0.85 : 0.6,
+        lineColor: floorHasFault
+          ? 0xef4444
+          : floorHasAffected
+          ? 0xf97316
+          : floorRecovered
+          ? 0x10b981
+          : emgStates
+          ? 0x10b981
+          : 0x9d8eb5,
+        lineOpacity: isDimmedFloor ? 0.15 : floorHasFault || floorHasAffected || floorRecovered || emgStates ? 0.85 : 0.6,
       });
       floorGroup.add(slab.group);
 
@@ -340,13 +376,37 @@ export class CampusTwinScene {
         const roomMetaStatus = this.roomStatusMap[room.id] || {};
         const simStatus = roomMetaStatus.simStatus || 'Operational';
         const openComplaints = roomMetaStatus.openComplaintsCount || 0;
+        const emgZoneState = this.emergencyOverlay?.nodeStates?.[room.id] || null;
 
         let fillColor = 0x14151a;
         let lineColor = room.criticality === 'CRITICAL' ? 0xd4af37 : 0xffffff;
         let fillOpacity = 0.16;
         let lineOpacity = 0.75;
 
-        if (simStatus === 'Offline' && !isDimmed) {
+        if (emgZoneState && !isDimmed) {
+          if (emgZoneState === 'ORIGIN') {
+            fillColor = 0x991b1b;
+            lineColor = 0xef4444;
+            fillOpacity = isSelected ? 0.56 : 0.46;
+            lineOpacity = 1.0;
+          } else if (emgZoneState === 'AFFECTED') {
+            fillColor = 0x9a3412;
+            lineColor = 0xf97316;
+            fillOpacity = isSelected ? 0.46 : 0.34;
+            lineOpacity = 0.98;
+          } else if (emgZoneState === 'BLOCKED') {
+            fillColor = 0x374151;
+            lineColor = 0x9ca3af;
+            fillOpacity = 0.42;
+            lineOpacity = 0.92;
+          } else {
+            // SAFE or EVAC_SAFE -> GREEN
+            fillColor = 0x064e3b;
+            lineColor = 0x10b981;
+            fillOpacity = isSelected ? 0.36 : 0.22;
+            lineOpacity = 0.9;
+          }
+        } else if (simStatus === 'Offline' && !isDimmed) {
           fillColor = 0x7f1d1d;
           lineColor = 0xef4444;
           fillOpacity = isSelected ? 0.46 : 0.36;
@@ -383,8 +443,8 @@ export class CampusTwinScene {
           lineOpacity = 0.88;
         }
 
-        if (isSelected && simStatus !== 'Operational') {
-          fillOpacity = 0.45;
+        if (isSelected && (simStatus !== 'Operational' || emgZoneState)) {
+          fillOpacity = Math.max(fillOpacity, 0.46);
           lineOpacity = 1.0;
         }
 
@@ -511,34 +571,275 @@ export class CampusTwinScene {
     this.beaconEntries = [];
 
     TWIN_ROOMS.forEach((room) => {
+      const emgZoneState = this.emergencyOverlay?.nodeStates?.[room.id] || null;
       const statusMeta = this.roomStatusMap[room.id];
-      if (!statusMeta) return;
-      const { simStatus, openComplaintsCount } = statusMeta;
-      const hasAlert = simStatus !== 'Operational' || openComplaintsCount > 0;
-      if (!hasAlert) return;
+
+      let beaconColor = null;
+      if (emgZoneState === 'ORIGIN') {
+        beaconColor = 0xef4444;
+      } else if (emgZoneState === 'AFFECTED') {
+        beaconColor = 0xf97316;
+      } else if (!emgZoneState && statusMeta) {
+        const { simStatus, openComplaintsCount } = statusMeta;
+        if (simStatus !== 'Operational' || openComplaintsCount > 0) {
+          beaconColor = 0xe5a83b;
+          if (simStatus === 'Offline') beaconColor = 0xef4444;
+          else if (simStatus === 'Degraded') beaconColor = 0xf97316;
+          else if (simStatus === 'Backup Power') beaconColor = 0xf59e0b;
+          else if (simStatus === 'Recovered') beaconColor = 0x10b981;
+        }
+      }
+
+      if (beaconColor === null) return;
 
       const floorY = this._getFloorElevation(room.layerId);
       const isVisible =
         this.selectedLayerId === 'all' || this.selectedLayerId === room.layerId;
 
-      let beaconColor = 0xe5a83b;
-      if (simStatus === 'Offline') beaconColor = 0xef4444;
-      else if (simStatus === 'Degraded') beaconColor = 0xf97316;
-      else if (simStatus === 'Backup Power') beaconColor = 0xf59e0b;
-      else if (simStatus === 'Recovered') beaconColor = 0x10b981;
-
       const marker = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.42, 0),
+        new THREE.OctahedronGeometry(emgZoneState === 'ORIGIN' ? 0.58 : 0.42, 0),
         new THREE.MeshBasicMaterial({
           color: beaconColor,
           transparent: true,
-          opacity: isVisible ? 0.94 : 0.2,
+          opacity: isVisible ? 0.96 : 0.22,
         })
       );
       const baseY = floorY + room.position[1] + room.dimensions.height / 2 + 0.72;
       marker.position.set(room.position[0], baseY, room.position[2]);
       this.beaconsGroup.add(marker);
       this.beaconEntries.push({ mesh: marker, baseY });
+    });
+  }
+
+  _mapEmergencyNodePos(node, yOffset = 0.45) {
+    const floorY = this._getFloorElevation(node.layerId);
+    return new THREE.Vector3(node.position[0], floorY + yOffset, node.position[2]);
+  }
+
+  _rebuildEmergencyOverlay() {
+    this._disposeGroup(this.emergencyGroup);
+    this._disposeGroup(this.evacPulseGroup);
+    this.evacPulseEntries = [];
+
+    if (!this.emergencyOverlay) return;
+
+    const {
+      nodeStates = {},
+      routes = [],
+      primaryRoute = null,
+      originNode = null,
+    } = this.emergencyOverlay;
+
+    const nodeLookup = Object.fromEntries(CAMPUS_GRAPH_NODES.map((n) => [n.id, n]));
+
+    // 1. Draw West & East Stairwell vertical cages + stairwell status colors
+    ['STAIR-W', 'STAIR-E'].forEach((stairGroup) => {
+      const xPos = stairGroup === 'STAIR-W' ? -14.5 : 14.5;
+      const stairNodes = CAMPUS_GRAPH_NODES.filter((n) => n.stairGroup === stairGroup);
+      const anyBlocked = stairNodes.some((n) => nodeStates[n.id] === 'BLOCKED');
+      const anyAffected = stairNodes.some((n) => nodeStates[n.id] === 'AFFECTED');
+      const totalH = 11.4 + this.explodedDistance * 3 + 2.4;
+
+      const cage = this._cadBox([2.4, totalH, 2.4], {
+        position: [xPos, totalH / 2, 0],
+        color: anyBlocked ? 0x374151 : anyAffected ? 0x7c2d12 : 0x064e3b,
+        fillOpacity: anyBlocked ? 0.24 : 0.08,
+        lineColor: anyBlocked ? 0x9ca3af : anyAffected ? 0xf97316 : 0x10b981,
+        lineOpacity: anyBlocked ? 0.85 : 0.55,
+      });
+      this.emergencyGroup.add(cage.group);
+    });
+
+    // 2. Draw floor corridor spine & walkable graph edges colored by safety status
+    CAMPUS_GRAPH_EDGES.forEach((edge) => {
+      const a = nodeLookup[edge.from];
+      const b = nodeLookup[edge.to];
+      if (!a || !b) return;
+      const stA = nodeStates[a.id];
+      const stB = nodeStates[b.id];
+      const isBlocked = stA === 'BLOCKED' || stB === 'BLOCKED';
+      const isDanger = stA === 'ORIGIN' || stB === 'ORIGIN';
+      const isAffected = stA === 'AFFECTED' || stB === 'AFFECTED';
+
+      const color = isBlocked
+        ? 0x6b7280
+        : isDanger
+        ? 0xef4444
+        : isAffected
+        ? 0xf97316
+        : 0x10b981;
+
+      const pts = [this._mapEmergencyNodePos(a, 0.34), this._mapEmergencyNodePos(b, 0.34)];
+      this.emergencyGroup.add(
+        new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(pts),
+          new THREE.LineBasicMaterial({
+            color,
+            transparent: true,
+            opacity: isBlocked ? 0.45 : 0.32,
+          })
+        )
+      );
+    });
+
+    // 3. Draw Corridor, Stair, Exit, Outdoor & Assembly Point 3D markers
+    CAMPUS_GRAPH_NODES.forEach((node) => {
+      if (node.type === 'room') return;
+      const st = nodeStates[node.id] || 'SAFE';
+      const pos = this._mapEmergencyNodePos(node, 0.45);
+      const isVisible =
+        this.selectedLayerId === 'all' ||
+        this.selectedLayerId === node.layerId ||
+        node.type === 'assembly' ||
+        node.type === 'exit';
+
+      if (node.type === 'assembly') {
+        const isActiveTarget =
+          (routes[this.selectedRouteIndex] || primaryRoute)?.assemblyPoint?.id === node.id;
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(1.4, 2.0, 32),
+          new THREE.MeshBasicMaterial({
+            color: 0x10b981,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: isActiveTarget ? 0.95 : 0.55,
+          })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(pos.x, 0.08, pos.z);
+        this.emergencyGroup.add(ring);
+
+        const pad = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.3, 1.3, 0.14, 24),
+          new THREE.MeshBasicMaterial({
+            color: 0x065f46,
+            transparent: true,
+            opacity: isActiveTarget ? 0.85 : 0.45,
+          })
+        );
+        pad.position.set(pos.x, 0.07, pos.z);
+        this.emergencyGroup.add(pad);
+
+        const spire = new THREE.Mesh(
+          new THREE.OctahedronGeometry(isActiveTarget ? 0.72 : 0.48, 0),
+          new THREE.MeshBasicMaterial({
+            color: 0x34d399,
+            transparent: true,
+            opacity: 0.95,
+          })
+        );
+        spire.position.set(pos.x, 2.6, pos.z);
+        this.emergencyGroup.add(spire);
+        return;
+      }
+
+      if (st === 'BLOCKED') {
+        // Unmistakable GREY barricade cube for blocked corridors, stairs, and exits
+        const barrier = this._cadBox([1.7, 1.4, 1.7], {
+          position: [pos.x, pos.y + 0.35, pos.z],
+          color: 0x4b5563,
+          fillOpacity: isVisible ? 0.72 : 0.2,
+          lineColor: 0xd1d5db,
+          lineOpacity: isVisible ? 0.98 : 0.25,
+        });
+        this.emergencyGroup.add(barrier.group);
+      } else if (st === 'ORIGIN') {
+        const dangerBox = this._cadBox([2.2, 1.6, 2.2], {
+          position: [pos.x, pos.y + 0.4, pos.z],
+          color: 0x991b1b,
+          fillOpacity: isVisible ? 0.65 : 0.2,
+          lineColor: 0xef4444,
+          lineOpacity: 1.0,
+        });
+        this.emergencyGroup.add(dangerBox.group);
+      } else if (node.type === 'exit') {
+        const exitGate = this._cadBox([1.9, 2.1, 0.5], {
+          position: [pos.x, pos.y + 0.65, pos.z],
+          color: st === 'AFFECTED' ? 0x9a3412 : 0x065f46,
+          fillOpacity: 0.42,
+          lineColor: st === 'AFFECTED' ? 0xf97316 : 0x10b981,
+          lineOpacity: 0.95,
+        });
+        this.emergencyGroup.add(exitGate.group);
+      } else if (st === 'AFFECTED') {
+        const warnPad = new THREE.Mesh(
+          new THREE.BoxGeometry(1.4, 0.18, 1.4),
+          new THREE.MeshBasicMaterial({
+            color: 0xf97316,
+            transparent: true,
+            opacity: isVisible ? 0.55 : 0.15,
+          })
+        );
+        warnPad.position.set(pos.x, pos.y - 0.25, pos.z);
+        this.emergencyGroup.add(warnPad);
+      }
+    });
+
+    // If emergency origin is an outdoor node (not in TWIN_ROOMS), show a prominent red beacon
+    if (originNode && originNode.type !== 'room') {
+      const p = this._mapEmergencyNodePos(originNode, 2.8);
+      const marker = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.65, 0),
+        new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.96 })
+      );
+      marker.position.copy(p);
+      this.emergencyGroup.add(marker);
+      this.beaconEntries.push({ mesh: marker, baseY: p.y });
+    }
+
+    // 4. Draw Alternative Evacuation Routes (faint emerald) & Selected Active Route (bright 3D tube + pulses)
+    const activeRoute = routes[this.selectedRouteIndex] || primaryRoute;
+    routes.forEach((route) => {
+      const isActive = activeRoute && route.id === activeRoute.id;
+      const pts = route.nodes.map((n) => this._mapEmergencyNodePos(n, 0.72));
+      if (pts.length < 2) return;
+
+      if (!isActive) {
+        this.emergencyGroup.add(
+          new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            new THREE.LineBasicMaterial({
+              color: 0x34d399,
+              transparent: true,
+              opacity: 0.35,
+            })
+          )
+        );
+        return;
+      }
+
+      const curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.08);
+      const routeColor = route.affectedHopsCount > 0 ? 0xfbbf24 : 0x10b981;
+      const tubeGeom = new THREE.TubeGeometry(curve, Math.max(24, pts.length * 10), 0.18, 8, false);
+      const tubeMesh = new THREE.Mesh(
+        tubeGeom,
+        new THREE.MeshBasicMaterial({
+          color: routeColor,
+          transparent: true,
+          opacity: 0.92,
+        })
+      );
+      this.emergencyGroup.add(tubeMesh);
+
+      // Animated directional evacuation spheres flowing toward Assembly Point
+      const pulseCount = 5;
+      for (let i = 0; i < pulseCount; i++) {
+        const sphere = new THREE.Mesh(
+          new THREE.SphereGeometry(0.28, 10, 10),
+          new THREE.MeshBasicMaterial({
+            color: 0x6ee7b7,
+            transparent: true,
+            opacity: 0.98,
+          })
+        );
+        this.evacPulseGroup.add(sphere);
+        this.evacPulseEntries.push({
+          mesh: sphere,
+          curve,
+          speed: 0.22,
+          offset: i / pulseCount,
+        });
+      }
     });
   }
 
@@ -587,6 +888,14 @@ export class CampusTwinScene {
     this.draftPinGroup.add(ring);
   }
 
+  setEmergencyOverlay(emergencyState, selectedRouteIndex = 0) {
+    this.emergencyOverlay = emergencyState || null;
+    this.selectedRouteIndex = selectedRouteIndex || 0;
+    this._rebuildBuilding();
+    this._rebuildBeacons();
+    this._rebuildEmergencyOverlay();
+  }
+
   setRoomStatusMap(statusMap) {
     this.roomStatusMap = statusMap || {};
     this._rebuildBuilding();
@@ -613,6 +922,7 @@ export class CampusTwinScene {
     this._rebuildBuilding();
     this._rebuildBeacons();
     this._rebuildDraftPin();
+    this._rebuildEmergencyOverlay();
     this._focusCameraForCurrentState();
   }
 
@@ -622,6 +932,7 @@ export class CampusTwinScene {
     this._rebuildConduits();
     this._rebuildBeacons();
     this._rebuildDraftPin();
+    this._rebuildEmergencyOverlay();
   }
 
   setUtilityLayers({ showPower, showData, showPulses }) {
@@ -692,6 +1003,7 @@ export class CampusTwinScene {
     this._rebuildConduits();
     this._rebuildBeacons();
     this._rebuildDraftPin();
+    this._rebuildEmergencyOverlay();
     this.setViewPreset('iso');
   }
 
@@ -830,6 +1142,12 @@ export class CampusTwinScene {
       p.mesh.position.copy(p.curve.getPointAt(progress));
     }
 
+    for (let i = 0; i < this.evacPulseEntries.length; i++) {
+      const p = this.evacPulseEntries[i];
+      const progress = (elapsed * p.speed + p.offset) % 1;
+      p.mesh.position.copy(p.curve.getPointAt(progress));
+    }
+
     for (let i = 0; i < this.beaconEntries.length; i++) {
       const b = this.beaconEntries[i];
       b.mesh.rotation.y = elapsed * 1.8;
@@ -854,6 +1172,8 @@ export class CampusTwinScene {
     this._disposeGroup(this.pulseGroup);
     this._disposeGroup(this.beaconsGroup);
     this._disposeGroup(this.draftPinGroup);
+    this._disposeGroup(this.emergencyGroup);
+    this._disposeGroup(this.evacPulseGroup);
     this.controls.dispose();
     this.renderer.dispose();
     if (dom.parentNode === this.container) {
